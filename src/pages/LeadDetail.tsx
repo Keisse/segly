@@ -212,7 +212,8 @@ const LeadDetail = () => {
 
         const today = new Date();
         today.setHours(23, 59, 59, 999);
-        if (quantityChanged && nextDates.some((date) => {
+        if (nextDates.some((date) => {
+          if (!date) return false;
           const parsed = new Date(`${date}T12:00:00`);
           return Number.isNaN(parsed.getTime()) || parsed > today;
         })) {
@@ -260,6 +261,7 @@ const LeadDetail = () => {
         queryClient.invalidateQueries({ queryKey: ["leads"] }),
         queryClient.invalidateQueries({ queryKey: ["leads-by-pipeline"] }),
         queryClient.invalidateQueries({ queryKey: ["dashboard-v2-leads"] }),
+        queryClient.invalidateQueries({ queryKey: ["lead-stage-information-stack", lead.id] }),
         queryClient.invalidateQueries({ queryKey: ["lead-audit-timeline", lead.id] }),
         queryClient.invalidateQueries({ queryKey: ["audit-events"] }),
       ]);
@@ -384,14 +386,14 @@ const LeadDetail = () => {
                           <div className="space-y-2">
                             <p className="text-xs text-muted-foreground">
                               {Math.trunc(Number(editingInfoValue) || 0) === originalPeopleCount
-                                ? "Altere primeiro a quantidade de vidas para liberar a edição das datas de nascimento."
+                                ? "Você pode corrigir as datas de nascimento sem alterar a quantidade de vidas."
                                 : "Preencha novamente as datas de nascimento conforme a nova quantidade de vidas."}
                             </p>
                             <ExpandedBirthDateInputs
                               fieldId="lead-detail-birth-dates"
                               count={Math.min(100, Math.max(0, Math.trunc(Number(editingInfoValue) || 0)))}
                               value={editingBirthDates}
-                              disabled={saving || Math.trunc(Number(editingInfoValue) || 0) === originalPeopleCount}
+                              disabled={saving}
                               onChange={setEditingBirthDates}
                             />
                           </div>
@@ -410,7 +412,7 @@ const LeadDetail = () => {
                           ? (lead.custom_fields?.datas_nascimento as unknown[]).map((date) => String(date)).join(", ")
                           : value || "Não informado"}
                       </p>
-                      <p className="text-xs text-muted-foreground">As datas só podem ser alteradas ao editar a quantidade de vidas.</p>
+                      <p className="text-xs text-muted-foreground">Para corrigir as datas, clique no lápis de Quantas pessoas?.</p>
                     </div>
                   ) : <p className={value ? "text-sm text-foreground font-medium whitespace-pre-wrap break-words" : "text-sm text-muted-foreground italic"}>{value || "Não informado"}</p>}
                 </div>
