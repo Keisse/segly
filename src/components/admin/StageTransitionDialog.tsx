@@ -78,7 +78,7 @@ function readExisting(field: PipelineStageField, lead: Record<string, unknown>, 
   const custom = (lead.custom_fields ?? {}) as Record<string, unknown>;
   const keys = fieldKeys(field);
   const mapped = field.maps_to || (DIRECT_KEYS.includes(field.field_key) ? field.field_key : null);
-  if (mapped && Object.prototype.hasOwnProperty.call(lead, mapped)) return lead[mapped];
+  if (mapped && hasAnswer(lead[mapped])) return lead[mapped];
   for (const key of keys) if (Object.prototype.hasOwnProperty.call(custom, key)) return custom[key];
   for (const row of history) for (const key of keys) if (hasAnswer(row[key])) return row[key];
   return undefined;
@@ -116,7 +116,19 @@ function toScheduledAt(date: string, time?: string) {
 }
 
 export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stageName, onConfirm }: Props) {
-  const { data: fields = EMPTY_FIELDS, isLoading, isError: fieldsError } = usePipelineStageFields(stageId);
+  const { data: configuredFields = EMPTY_FIELDS, isLoading, isError: fieldsError } = usePipelineStageFields(stageId);
+  const fields = useMemo(() => {
+    if (stageName.trim().toLowerCase() !== "cotar") return configuredFields;
+    const extra = (key: string, label: string, type: string): PipelineStageField => ({
+      id: key, stage_id: stageId ?? "", field_key: key, label, field_type: type,
+      required: true, ordem: 0, placeholder: null, options: [], maps_to: null, active: true,
+    });
+    return [
+      ...(!configuredFields.some((f) => PEOPLE_KEYS.includes(f.field_key)) ? [extra("quantidade_pessoas", "Quantas pessoas?", "number")] : []),
+      ...configuredFields,
+      ...(!configuredFields.some((f) => BIRTH_KEYS.includes(f.field_key)) ? [extra("datas_nascimento", "Datas de nascimento", "long_text")] : []),
+    ];
+  }, [configuredFields, stageId, stageName]);
   const [inherited, setInherited] = useState<Record<string, unknown>>({});
   const [initializing, setInitializing] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -194,6 +206,7 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
         const reused: Record<string, unknown> = {};
         fields.forEach((field) => {
           let existing = readExisting(field, snapshot, history);
+          if (PEOPLE_KEYS.includes(field.field_key)) existing = countRaw;
           if (field.field_key === "data_boleto" && hasAnswer(latestProposal?.boleto_due_date)) existing = latestProposal?.boleto_due_date;
           if (field.field_key === "valor_fechado" && hasAnswer(latestProposal?.negotiated_value)) existing = latestProposal?.negotiated_value;
           if (field.field_key === "valor_final_fechado" && !hasAnswer(existing)) existing = latestProposal?.negotiated_value ?? custom.valor_fechado;
@@ -334,7 +347,7 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
       saved[field.field_key] = raw;
       if (field.maps_to) directPatch[field.maps_to] = raw;
       else {
-        custom[BIRTH_KEYS.includes(field.field_key) ? "datas_nascimento" : field.field_key] = raw;
+        custom[BIRTH_KEYS.includes(field.field_key) ? "datas_nascimento" : PEOPLE_KEYS.includes(field.field_key) ? "quantidade_pessoas" : field.field_key] = raw;
         customChanged = true;
       }
     });
@@ -352,6 +365,7 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
       );
     if (stageDataError) throw stageDataError;
 
+    if (birthField && !isInherited(birthField)) delete custom.distribuicao_faixa_etaria;
     const patch = {
       ...directPatch,
       ...(customChanged ? { custom_fields: custom } : {}),
@@ -387,7 +401,7 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
       const value = saved[field.field_key];
       if (field.maps_to) directPatch[field.maps_to] = value;
       else {
-        custom[BIRTH_KEYS.includes(field.field_key) ? "datas_nascimento" : field.field_key] = value;
+        custom[BIRTH_KEYS.includes(field.field_key) ? "datas_nascimento" : PEOPLE_KEYS.includes(field.field_key) ? "quantidade_pessoas" : field.field_key] = value;
         customChanged = true;
       }
     });
@@ -402,6 +416,7 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
       customChanged = true;
     }
 
+    if (birthField && !isInherited(birthField)) delete custom.distribuicao_faixa_etaria;
     const patch = { ...directPatch, ...(customChanged ? { custom_fields: custom } : {}) };
     if (Object.keys(patch).length > 0) {
       const { error } = await supabase.from("leads").update(patch as never).eq("id", lead.id);
@@ -464,7 +479,7 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
         return;
       }
     }
-    if (isCotar && !validBirthDates(birthValues, peopleCount)) {
+    if (isCotar && (!peopleCount || !validBirthDates(birthValues, peopleCount))) {
       toast.error("Informe as datas de nascimento antes de avançar para Cotar.");
       return;
     }
