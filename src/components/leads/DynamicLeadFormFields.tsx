@@ -65,7 +65,7 @@ const normalizedBirthDate = (value: unknown) => {
 export const birthDateValues = (value: unknown, count: number) => {
   const source = Array.isArray(value)
     ? value
-    : String(value ?? "").split(/[;,\n]+/).map((item) => item.trim()).filter(Boolean);
+    : String(value ?? "").split(/[;,\n]+/).map((item) => item.trim());
   return Array.from({ length: Math.max(0, count) }, (_, index) => normalizedBirthDate(source[index]));
 };
 
