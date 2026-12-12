@@ -52,9 +52,9 @@ type Item = { title: string; url: string; icon: LucideIcon; adminOnly?: boolean;
 const mainItems: Item[] = [
   { title: "Dashboard", url: "/admin/dashboard", icon: LayoutDashboard },
   { title: "Pipelines", url: "/admin/kanban", icon: KanbanSquare },
-  { title: "Vidas", url: "/admin/leads", icon: PulsingHeart },
-  { title: "Cadastrar vidas", url: "/admin/leads/novo", icon: UserPlus },
-  { title: "Clientes", url: "/admin/clientes", icon: Handshake },
+  { title: "Clientes", url: "/admin/leads", icon: PulsingHeart },
+  { title: "Cadastrar clientes", url: "/admin/leads/novo", icon: UserPlus },
+  { title: "Clientes ganhos", url: "/admin/clientes", icon: Handshake },
   { title: "Standby", url: "/admin/standby", icon: PauseCircle },
   { title: "Agenda", url: "/admin/atividades", icon: CalendarCheck2 },
   { title: "Produtos", url: "/admin/produtos", icon: Package, adminOnly: true },
