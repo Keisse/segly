@@ -3,6 +3,10 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { fireConfetti } from "@/hooks/useCelebrationListener";
 
+function normalize(value: string) {
+  return value.toLocaleLowerCase("pt-BR").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
 export type Pipeline = {
   id: string;
   organization_id: string;
