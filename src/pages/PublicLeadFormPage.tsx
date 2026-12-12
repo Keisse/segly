@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { applyTheme, getTheme } from "@/lib/theme";
 import { useParams } from "react-router-dom";
 import { CheckCircle2, Heart, Loader2 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,6 +19,7 @@ type PublicFormResponse = {
 };
 
 export default function PublicLeadFormPage() {
+  useEffect(() => { applyTheme("light"); return () => applyTheme(getTheme()); }, []);
   const { formId } = useParams<{ formId: string }>();
   const [data, setData] = useState<PublicFormResponse | null>(null);
   const [values, setValues] = useState<LeadFormValues>({});
