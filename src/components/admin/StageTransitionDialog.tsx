@@ -13,6 +13,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { formatPhone } from "@/lib/phone";
 import { formatCurrencyBRL, isMoneyField, maskCurrencyBRLInput, parseCurrencyBRL } from "@/lib/currency";
 import { usePipelineStageFields, type PipelineStageField } from "@/hooks/usePipelineStageFields";
+import { birthDateValues, ExpandedBirthDateInputs } from "@/components/leads/DynamicLeadFormFields";
 
 type LeadForTransition = {
   id: string;
@@ -56,6 +57,44 @@ type Props = {
 };
 
 const BLANK_VALUE = "__segly_blank__";
+const EMPTY_FIELDS: PipelineStageField[] = [];
+const BIRTH_KEYS = ["datas_nascimento", "data_nascimento_todos", "datas_nascimento_todos"];
+const PEOPLE_KEYS = ["quantidade_pessoas", "quantas_pessoas", "numero_pessoas", "qtd_pessoas"];
+const DIRECT_KEYS = ["nome", "empresa", "email", "telefone", "cnpj", "cargo", "departamento", "porte_empresa", "fonte"];
+
+function fieldKeys(field: PipelineStageField) {
+  const key = field.field_key;
+  if (BIRTH_KEYS.includes(key)) return ["datas_nascimento", ...BIRTH_KEYS.filter((k) => k !== "datas_nascimento")];
+  if (PEOPLE_KEYS.includes(key)) return ["quantidade_pessoas", ...PEOPLE_KEYS.filter((k) => k !== "quantidade_pessoas")];
+  return Array.from(new Set([field.maps_to, key].filter((k): k is string => !!k)));
+}
+
+function hasAnswer(value: unknown): boolean {
+  if (Array.isArray(value)) return value.length > 0 && value.every(hasAnswer);
+  return value !== null && value !== undefined && String(value).trim() !== "";
+}
+
+function readExisting(field: PipelineStageField, lead: Record<string, unknown>, history: Record<string, unknown>[]) {
+  const custom = (lead.custom_fields ?? {}) as Record<string, unknown>;
+  const keys = fieldKeys(field);
+  const mapped = field.maps_to || (DIRECT_KEYS.includes(field.field_key) ? field.field_key : null);
+  if (mapped && Object.prototype.hasOwnProperty.call(lead, mapped)) return lead[mapped];
+  for (const key of keys) if (Object.prototype.hasOwnProperty.call(custom, key)) return custom[key];
+  for (const row of history) for (const key of keys) if (hasAnswer(row[key])) return row[key];
+  return undefined;
+}
+
+function validBirthDates(value: unknown, count: number) {
+  if (count <= 0) return false;
+  return birthDateValues(typeof value === "string" ? value.split(/[;,\n]/) : value, count).every((date) => {
+    if (!date) return false;
+    const parsed = new Date(date + "T12:00:00");
+    return !Number.isNaN(parsed.getTime()) && parsed <= new Date() &&
+      parsed.getFullYear() === Number(date.slice(0, 4)) &&
+      parsed.getMonth() + 1 === Number(date.slice(5, 7)) &&
+      parsed.getDate() === Number(date.slice(8, 10));
+  });
+}
 
 const cnpjMask = (value: string) => {
   const d = value.replace(/\D/g, "").slice(0, 14);
@@ -77,7 +116,12 @@ function toScheduledAt(date: string, time?: string) {
 }
 
 export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stageName, onConfirm }: Props) {
-  const { data: fields = [], isLoading } = usePipelineStageFields(stageId);
+  const { data: fields = EMPTY_FIELDS, isLoading, isError: fieldsError } = usePipelineStageFields(stageId);
+  const [inherited, setInherited] = useState<Record<string, unknown>>({});
+  const [initializing, setInitializing] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [storedPeopleCount, setStoredPeopleCount] = useState(0);
+  const [storedBirthDates, setStoredBirthDates] = useState<unknown>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [productId, setProductId] = useState("");
   const [saving, setSaving] = useState(false);
@@ -124,33 +168,72 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
   const proposalDueDate = useMemo(() => latestProposal?.boleto_due_date ?? String(lead?.custom_fields?.data_boleto ?? ""), [latestProposal, lead]);
 
   useEffect(() => {
-    if (!open || !lead || !stageId) return;
+    if (!open || !lead || !stageId || isLoading || proposalLoading) return;
     let cancelled = false;
+    setInitializing(true);
+    setLoadFailed(false);
+    setValues({});
+    setInherited({});
     const load = async () => {
-      const { data } = await supabase.from("lead_stage_data" as never).select("data").eq("lead_id", lead.id).eq("stage_id", stageId).maybeSingle();
-      if (cancelled) return;
-      const saved = ((data as unknown as { data?: Record<string, unknown> } | null)?.data ?? {});
-      const initial: Record<string, string> = {};
-      fields.forEach((field) => {
-        const savedValue = saved[field.field_key];
-        let fallback: unknown = "";
-        if (field.field_key === "data_boleto") fallback = latestProposal?.boleto_due_date ?? lead.custom_fields?.data_boleto ?? "";
-        if (field.field_key === "boleto_pago") fallback = lead.custom_fields?.boleto_pago ?? (isGain ? "Sim" : "");
-        if (field.field_key === "data_pagamento_boleto") fallback = lead.custom_fields?.data_pagamento_boleto ?? "";
-        if (field.field_key === "valor_final_fechado") fallback = lead.custom_fields?.valor_final_fechado ?? latestProposal?.negotiated_value ?? lead.custom_fields?.valor_fechado ?? "";
-        if (field.field_key === "data_ganho") fallback = todayInput();
-        if (field.field_key === "valor_fechado") fallback = latestProposal?.negotiated_value ?? lead.custom_fields?.valor_fechado ?? lead.custom_fields?.valor_final_fechado ?? "";
-        const initialValue = savedValue == null ? fallback : savedValue;
-        initial[field.field_key] = isMoneyField(field.field_key, field.label)
-          ? formatCurrencyBRL(initialValue)
-          : String(initialValue ?? "");
-      });
-      setValues(initial);
-      setProductId(lead.product_id || latestProposal?.product_id || "");
+      try {
+        const [{ data: fresh, error: leadError }, { data: rows, error: historyError }] = await Promise.all([
+          supabase.from("leads").select("*").eq("id", lead.id).single(),
+          supabase.from("lead_stage_data" as never).select("stage_id,data,updated_at").eq("lead_id", lead.id).order("updated_at", { ascending: false }),
+        ]);
+        if (leadError) throw leadError;
+        if (historyError) throw historyError;
+        if (cancelled) return;
+        const snapshot = fresh as unknown as Record<string, unknown>;
+        const savedRows = (rows ?? []) as unknown as { stage_id: string; data: Record<string, unknown> | null }[];
+        const history = [...savedRows.filter((row) => row.stage_id === stageId), ...savedRows.filter((row) => row.stage_id !== stageId)].map((row) => row.data ?? {});
+        const custom = (snapshot.custom_fields ?? {}) as Record<string, unknown>;
+        const countRaw = PEOPLE_KEYS.map((key) => custom[key]).find(hasAnswer) ?? history.flatMap((row) => PEOPLE_KEYS.map((key) => row[key])).find(hasAnswer);
+        const count = Math.min(100, Math.max(0, Math.trunc(Number(countRaw) || 0)));
+        const birthRaw = BIRTH_KEYS.map((key) => custom[key]).find((value) => value !== undefined) ?? history.flatMap((row) => BIRTH_KEYS.map((key) => row[key])).find(hasAnswer);
+        const initial: Record<string, string> = {};
+        const reused: Record<string, unknown> = {};
+        fields.forEach((field) => {
+          let existing = readExisting(field, snapshot, history);
+          if (field.field_key === "data_boleto" && hasAnswer(latestProposal?.boleto_due_date)) existing = latestProposal?.boleto_due_date;
+          if (field.field_key === "valor_fechado" && hasAnswer(latestProposal?.negotiated_value)) existing = latestProposal?.negotiated_value;
+          if (field.field_key === "valor_final_fechado" && !hasAnswer(existing)) existing = latestProposal?.negotiated_value ?? custom.valor_fechado;
+          if (BIRTH_KEYS.includes(field.field_key)) existing = birthRaw;
+          const complete = BIRTH_KEYS.includes(field.field_key) ? validBirthDates(existing, count) : hasAnswer(existing);
+          if (complete) reused[field.field_key] = existing;
+          const fallback = field.field_key === "data_ganho" ? todayInput() : field.field_key === "boleto_pago" && isGain ? "Sim" : "";
+          const initialValue = existing ?? fallback;
+          initial[field.field_key] = isMoneyField(field.field_key, field.label)
+            ? formatCurrencyBRL(initialValue)
+            : Array.isArray(initialValue) ? initialValue.join(",") : String(initialValue ?? "");
+        });
+        setStoredPeopleCount(count);
+        setStoredBirthDates(birthRaw);
+        setInherited(reused);
+        setValues(initial);
+        setProductId(String(snapshot.product_id || latestProposal?.product_id || ""));
+      } catch (error) {
+        if (!cancelled) {
+          setLoadFailed(true);
+          toast.error("Não foi possível carregar os dados já cadastrados da vida.");
+          console.error(error);
+        }
+      } finally {
+        if (!cancelled) setInitializing(false);
+      }
     };
-    load();
+    void load();
     return () => { cancelled = true; };
-  }, [open, lead, stageId, fields, latestProposal, isGain]);
+  }, [open, lead, stageId, fields, latestProposal, isGain, isLoading, proposalLoading]);
+
+  const peopleField = fields.find((field) => PEOPLE_KEYS.includes(field.field_key));
+  const birthField = fields.find((field) => BIRTH_KEYS.includes(field.field_key));
+  const peopleCount = peopleField ? Math.min(100, Math.max(0, Math.trunc(Number(values[peopleField.field_key]) || 0))) : storedPeopleCount;
+  const birthValues = birthField ? values[birthField.field_key] : storedBirthDates;
+  const isCotar = stageName.trim().toLowerCase() === "cotar";
+  const isInherited = (field: PipelineStageField) => Object.prototype.hasOwnProperty.call(inherited, field.field_key)
+    && (!BIRTH_KEYS.includes(field.field_key) || validBirthDates(birthValues, peopleCount));
+  const visibleFields = fields.filter((field) => !isInherited(field));
+  const formUnavailable = initializing || isLoading || proposalLoading || loadFailed || fieldsError;
 
   const stayedWithCurrentOperator = stageName === "Perdido" && values.motivo_perda === "Permaneceu na operadora atual";
   const selectedProduct = products.find((product) => product.id === productId);
@@ -238,18 +321,20 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
       custom_fields: Record<string, unknown> | null;
     };
 
-    const saved: Record<string, string | boolean> = { __deferred: true };
+    const saved: Record<string, unknown> = { __deferred: true };
     const directPatch: Record<string, unknown> = {};
     const custom = { ...(meta.custom_fields ?? {}) } as Record<string, unknown>;
     let customChanged = false;
 
     fields.forEach((field) => {
+      if (isInherited(field)) { saved[field.field_key] = inherited[field.field_key]; return; }
       const value = String(values[field.field_key] ?? "").trim();
       if (!value) return;
-      saved[field.field_key] = value;
-      if (field.maps_to) directPatch[field.maps_to] = value;
+      const raw = BIRTH_KEYS.includes(field.field_key) ? birthDateValues(value.split(","), peopleCount) : value;
+      saved[field.field_key] = raw;
+      if (field.maps_to) directPatch[field.maps_to] = raw;
       else {
-        custom[field.field_key] = value;
+        custom[BIRTH_KEYS.includes(field.field_key) ? "datas_nascimento" : field.field_key] = raw;
         customChanged = true;
       }
     });
@@ -280,10 +365,10 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
   const saveStageAnswers = async () => {
     if (!lead || !stageId) return;
 
-    const saved: Record<string, string | null> = {};
+    const saved: Record<string, unknown> = {};
     fields.forEach((field) => {
       const value = String(values[field.field_key] ?? "").trim();
-      saved[field.field_key] = value || null;
+      saved[field.field_key] = isInherited(field) ? inherited[field.field_key] : BIRTH_KEYS.includes(field.field_key) ? birthDateValues(value.split(","), peopleCount) : value || null;
     });
 
     const { data: leadMeta, error: leadMetaError } = await supabase.from("leads").select("organization_id,custom_fields").eq("id", lead.id).single();
@@ -298,10 +383,11 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
     let customChanged = false;
 
     fields.forEach((field) => {
+      if (isInherited(field)) return;
       const value = saved[field.field_key];
       if (field.maps_to) directPatch[field.maps_to] = value;
       else {
-        custom[field.field_key] = value;
+        custom[BIRTH_KEYS.includes(field.field_key) ? "datas_nascimento" : field.field_key] = value;
         customChanged = true;
       }
     });
@@ -351,8 +437,8 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
   };
 
   const handleDefer = async () => {
-    if (!lead || !stageId) return;
-    if (stageName.trim().toLowerCase() === "cotar") {
+    if (!lead || !stageId || formUnavailable) return;
+    if (isCotar) {
       toast.error("Preencha as datas de nascimento antes de avançar para Cotar.");
       return;
     }
@@ -371,14 +457,14 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
   };
 
   const handleConfirm = async () => {
-    if (!lead || !stageId) return;
+    if (!lead || !stageId || formUnavailable) return;
     for (const field of fields) {
-      if (field.required && !String(values[field.field_key] ?? "").trim()) {
+      if (field.required && (BIRTH_KEYS.includes(field.field_key) ? !validBirthDates(birthValues, peopleCount) : !String(values[field.field_key] ?? "").trim())) {
         toast.error(`Preencha: ${field.label}`);
         return;
       }
     }
-    if (stageName.trim().toLowerCase() === "cotar" && !String(values.datas_nascimento ?? "").trim()) {
+    if (isCotar && !validBirthDates(birthValues, peopleCount)) {
       toast.error("Informe as datas de nascimento antes de avançar para Cotar.");
       return;
     }
@@ -402,11 +488,13 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
       <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Preencher etapa: {stageName}</DialogTitle>
-          <DialogDescription>Complete os dados desta etapa antes de mover a vida.</DialogDescription>
+          <DialogDescription>Preencha apenas os dados pendentes desta etapa. Informações já cadastradas serão reaproveitadas.</DialogDescription>
         </DialogHeader>
 
-        {isLoading || proposalLoading ? (
+        {initializing || isLoading || proposalLoading ? (
           <div className="py-8 flex justify-center"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
+        ) : loadFailed || fieldsError ? (
+          <p className="text-sm text-destructive">Não foi possível carregar os dados. Feche e abra novamente para tentar.</p>
         ) : (
           <div className="space-y-5">
             {needsCommercialSummary && (
@@ -432,12 +520,15 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
               </div>
             )}
 
-            {fields.map((field) => {
+            {visibleFields.length === 0 && !needsCommercialSummary && <p className="text-sm text-muted-foreground">Os dados desta etapa já estão preenchidos. Você pode salvar e mover.</p>}
+            {visibleFields.map((field) => {
               const value = values[field.field_key] ?? "";
               return (
                 <div key={field.id} className="space-y-2">
                   <Label>{field.label}{field.required ? " *" : ""}</Label>
-                  {field.field_type === "long_text" ? (
+                  {BIRTH_KEYS.includes(field.field_key) && peopleCount > 0 ? (
+                    <ExpandedBirthDateInputs fieldId={field.id} count={peopleCount} value={value.split(",")} disabled={saving} onChange={(dates) => changeValue(field, dates.join(","))} />
+                  ) : field.field_type === "long_text" ? (
                     <Textarea value={value} onChange={(event) => changeValue(field, event.target.value)} />
                   ) : field.field_type === "select" ? (
                     <Select value={value || BLANK_VALUE} onValueChange={(next) => changeValue(field, next === BLANK_VALUE ? "" : next)}>
@@ -471,9 +562,9 @@ export function StageTransitionDialog({ open, onOpenChange, lead, stageId, stage
         <DialogFooter className="gap-2 sm:justify-between">
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancelar</Button>
-            {stageName.trim().toLowerCase() !== "cotar" && <Button variant="secondary" onClick={handleDefer} disabled={saving || isLoading}>Responder depois</Button>}
+            {stageName.trim().toLowerCase() !== "cotar" && <Button variant="secondary" onClick={handleDefer} disabled={saving || formUnavailable}>Responder depois</Button>}
           </div>
-          <Button onClick={handleConfirm} disabled={saving || isLoading}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Salvar e mover</Button>
+          <Button onClick={handleConfirm} disabled={saving || formUnavailable}>{saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}Salvar e mover</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
