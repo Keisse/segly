@@ -52,13 +52,13 @@ export function LeadEditDialog({ lead, open, onOpenChange }: { lead: Lead; open:
   }, [open, lead]);
 
   const save = async () => {
-    if (!form.nome.trim() || !form.telefone.trim() || !form.email.trim()) {
-      toast.error("Nome, telefone e e-mail são obrigatórios.");
+    if (!form.empresa.trim()) {
+      toast.error("Informe o nome da empresa.");
       return;
     }
     setSaving(true);
     try {
-      const normalizedCustom = Object.fromEntries(Object.entries(custom).map(([key, value]) => [key, value.trim() === "" ? null : value]));
+      const normalizedCustom = { ...lead.custom_fields, ...Object.fromEntries(Object.entries(custom).filter(([key, value]) => String(lead.custom_fields?.[key] ?? "") !== value).map(([key, value]) => [key, value.trim() === "" ? null : value])) };
       const { error } = await supabase
         .from("leads")
         .update({ ...form, nome: form.nome.trim(), telefone: form.telefone.trim(), email: form.email.trim(), empresa: form.empresa.trim(), custom_fields: normalizedCustom } as never)
