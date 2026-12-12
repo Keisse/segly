@@ -128,7 +128,7 @@ const LeadDetail = () => {
   const [editingInfoKey, setEditingInfoKey] = useState<string | null>(null);
   const [editingInfoValue, setEditingInfoValue] = useState("");
   const [editingBirthDates, setEditingBirthDates] = useState<string[]>([]);
-  const [originalPeopleCount, setOriginalPeopleCount] = useState(0);
+
   const [savingInfoKey, setSavingInfoKey] = useState<string | null>(null);
   const canViewAudit = role === "admin" || role === "lider";
   const displayName = currentProfile?.display_name?.trim() || user?.email?.split("@")[0] || "time";
@@ -172,7 +172,7 @@ const LeadDetail = () => {
           : {};
 
         const count = Math.min(100, Math.max(0, Math.trunc(Number(freshCustom.quantidade_pessoas ?? 0) || 0)));
-        setOriginalPeopleCount(count);
+
         setEditingInfoValue(String(count || ""));
         setEditingBirthDates(birthDateValues(freshCustom.datas_nascimento, count));
       } catch (error) {
@@ -189,7 +189,7 @@ const LeadDetail = () => {
     setEditingInfoKey(null);
     setEditingInfoValue("");
     setEditingBirthDates([]);
-    setOriginalPeopleCount(0);
+
   };
 
   const saveInfoField = async (field: InfoField) => {
@@ -201,14 +201,10 @@ const LeadDetail = () => {
 
       if (field.key === "quantidade_pessoas") {
         const nextCount = Math.min(100, Math.max(0, Math.trunc(Number(value) || 0)));
-        if (nextCount <= 0) throw new Error("Informe uma quantidade de vidas entre 1 e 100.");
+        if (value && (!Number.isInteger(Number(value)) || Number(value) < 0 || Number(value) > 100)) throw new Error("Informe uma quantidade entre 0 e 100.");
 
-        const quantityChanged = nextCount !== originalPeopleCount;
         const nextDates = birthDateValues(editingBirthDates, nextCount);
 
-        if (quantityChanged && nextDates.some((date) => !date)) {
-          throw new Error(`Preencha a data de nascimento das ${nextCount} pessoas antes de salvar.`);
-        }
 
         const today = new Date();
         today.setHours(23, 59, 59, 999);
@@ -370,7 +366,7 @@ const LeadDetail = () => {
                         <>
                           <Input
                             type="number"
-                            min={1}
+                            min={0}
                             max={100}
                             step={1}
                             value={editingInfoValue}
@@ -385,9 +381,7 @@ const LeadDetail = () => {
                           />
                           <div className="space-y-2">
                             <p className="text-xs text-muted-foreground">
-                              {Math.trunc(Number(editingInfoValue) || 0) === originalPeopleCount
-                                ? "Você pode corrigir as datas de nascimento sem alterar a quantidade de vidas."
-                                : "Preencha novamente as datas de nascimento conforme a nova quantidade de vidas."}
+                              Corrija ou complete as datas disponíveis.
                             </p>
                             <ExpandedBirthDateInputs
                               fieldId="lead-detail-birth-dates"
